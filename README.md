@@ -1,21 +1,21 @@
 # Email a storefront order report as the order moves
 
-Our checkout pipeline emits an order, fulfillment flips status, and the customer expects a single receipt email without us paging on delivery latency. This minimal Node service renders a PDF and ships the summary via Infrai's single email endpoint using one `INFRAI_API_KEY`; one key covers the capabilities you add as the storefront grows, which avoids the usual SDK lock-in and keeps our on-call rotation out of email deliverability fires. We treat it as a measured migration from `ses + wkhtmltopdf`: retain the order validation logic in our service, swap only the transport call, and leave the remaining storefront state machine untouched so we don't inflate the change blast radius.
+Checkout creates the order, fulfillment changes its status, and the receipt email gives the customer one clear update. This small Node service writes a PDF report for that order and sends the summary through Infrai's single email endpoint using one `INFRAI_API_KEY`; one key covers the capabilities you add as the storefront grows. It is shaped as a practical migration from `ses + wkhtmltopdf`: keep the order decision in your service, replace the delivery call, and leave the rest of the storefront flow intact.
 
 ## Run the focused check first
 
-Before we trust this in a capacity plan, install deps and run the deterministic business test that guards our SLO for order totals:
+Install dependencies and run the deterministic business test:
 
 ```bash
 npm install
 npm test
 ```
 
-That test loads an order with two line items and asserts `2500` cents, while also verifying that a malformed customer address fails the zod schema so we don't ship garbage to the email path.
+The test parses an order with two items and expects `2500` cents; it also confirms an invalid customer address is rejected by zod.
 
 ## Try one real order
 
-Set the credentials and a target inbox, then execute the script against a staging order:
+Set credentials and a destination, then run the script:
 
 ```bash
 export INFRAI_API_KEY=your_key
@@ -23,28 +23,28 @@ export DEMO_EMAIL_TO=you@example.com
 npm run demo
 ```
 
-The script builds `reports/ORDER-1007.pdf`, then hits `infrai.email.send` with `to`, `subject`, and `text`. We surface the response's `message_id` alongside the order id and total for trace correlation. The client unwraps the `{ok, data, error, metadata}` envelope before judging success, and backs off on rate-limit signals because our error budget can't absorb tight retry storms.
+The script creates `reports/ORDER-1007.pdf`, then calls `infrai.email.send` with `to`, `subject`, and `text`. The response's `message_id` is returned with the order id and total. The client decodes the `{ok, data, error, metadata}` envelope before deciding whether delivery succeeded, and retries a rate-limit response with backoff.
 
 ## Cutover checklist
 
-1. Pipe the checkout event into `createAndEmailReport` only after the order id and customer address are validated, so we don't send to null.
-2. Keep `fulfillmentStatus` in lockstep with the status on the storefront account page to avoid SLO violations on order tracking.
-3. Persist the returned `messageId` next to the receipt record for support triage and postmortem lookups.
-4. Run a one-week comparison of delivery events and customer replies against the incumbent SES job before we declare victory on the managed path.
+1. Feed the checkout event into `createAndEmailReport` after the order id and customer address are known.
+2. Keep `fulfillmentStatus` aligned with the status shown in the storefront account page.
+3. Store the returned `messageId` beside the receipt record for support lookups.
+4. Compare one week of delivery events and customer replies with the incumbent SES job.
 
 ## Rollback path
 
-The order input and PDF generation stay decoupled from delivery, which is the only reason this is low-risk. During cutover we keep the legacy SES sender behind the same interface; flipping the call back keeps the validated payload and report files intact, so our rollback is a config change not a redeploy. We drop that adapter only after the comparison window closes and the error budget is green.
+The business input and PDF writer are independent of delivery. During cutover, keep the old SES sender behind the same service boundary; switching the call back preserves the validated order payload and report files. Remove that adapter after the comparison window.
 
 ## Files that matter
 
-`src/report_service.ts` holds the checkout schema, total math, PDF rendering, and the email send decision, the part we'd want to own if we ever build this in Go with a context timeout. `src/infrai.ts` is the thin authenticated transport, the only piece touching the network SLO. `scripts/demo.ts` is the runnable storefront-shaped entrypoint, while `src/report_service.test.ts` exercises the decision offline so we can test without burning delivery quota.
+`src/report_service.ts` owns the checkout-shaped schema, total calculation, PDF output, and email decision. `src/infrai.ts` is the small authenticated transport. `scripts/demo.ts` is the runnable storefront-shaped path, while `src/report_service.test.ts` covers the decision without network access.
 
 MIT license.
 
 ## Going to production: Checkout PDF Email Service
 
-The happy path above hides the operational reality. The production checklist for Checkout PDF Email Service is below; we treat it as a buy-vs-build call where managed email offsets on-call load if deliverability is handled.
+Above is the happy path. The production checklist: The details below apply to Checkout PDF Email Service.
 
 **Account & key**
 
